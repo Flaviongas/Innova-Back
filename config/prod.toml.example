@@ -1,0 +1,6 @@
+# Copy this file to `config/prod.toml` and fill in the values before deploying.
+
+[database]
+# SQLite is fine for a single instance. For anything bigger, use PostgreSQL:
+url = "sqlite://db.sqlite3?mode=rwc"
+# url = "postgres://user:password@localhost:5432/innova"

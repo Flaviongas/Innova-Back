@@ -1,0 +1,45 @@
+[package]
+name = "innova-back"
+version = "0.1.0"
+edition = "2024"
+description = "Sistema interno de gestión de ayudas y emergencias municipales"
+publish = false
+
+[dependencies]
+async-trait = "0.1"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+cot = { version = "0.8", default-features = false, features = ["sqlite", "json", "test"] }
+# cot 0.8.0 expects the `email_address` 0.2.9 API; 0.2.10 changed `email()`.
+email_address = "=0.2.9"
+hex = "0.4"
+no-panic = "0.1"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+# no-panic may require basic optimization to prove some functions panic-free.
+opt-level = 1
+
+[profile.release]
+# no-panic needs whole-program visibility to prove calls across crates.
+lto = "fat"
+codegen-units = 1
+
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"

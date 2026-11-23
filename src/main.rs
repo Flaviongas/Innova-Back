@@ -1,6 +1,7 @@
 mod admin;
 mod api;
 mod auth;
+mod cors;
 mod emergencies;
 mod macrosectores;
 mod migrations;
@@ -236,6 +237,14 @@ impl Project for InnovaBackProject {
     fn register_apps(&self, apps: &mut AppBuilder, _context: &RegisterAppsContext) {
         apps.register_with_views(InnovaBackApp, "");
         apps.register(DatabaseUserApp::new());
+    }
+
+    fn middlewares(
+        &self,
+        handler: cot::project::RootHandlerBuilder,
+        _context: &cot::project::MiddlewareContext,
+    ) -> cot::project::RootHandler {
+        handler.middleware(crate::cors::cors_layer()).build()
     }
 
     fn error_handler(&self) -> DynErrorPageHandler {

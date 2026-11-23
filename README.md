@@ -195,6 +195,19 @@ curl 'http://127.0.0.1:8000/api/macrosectores/locate?lat=-38.7397&lng=-72.5901'
 Datos territoriales: `public/data/macrosectores.geojson` (IDE Temuco /
 Municipalidad de Temuco, datos abiertos con atribución obligatoria).
 
+### CORS
+
+El backend permite peticiones desde orígenes de desarrollo local por defecto
+(`localhost`/`127.0.0.1` en los puertos 3000, 4200, 5173 y 8080). Para otros
+orígenes, define `CORS_ALLOWED_ORIGINS` con una lista separada por comas:
+
+```bash
+CORS_ALLOWED_ORIGINS='https://app.municipalidad.cl,http://localhost:5173' cargo run
+```
+
+La autenticación por `Authorization: Bearer` y los cuerpos JSON disparan
+preflight, por lo que el layer responde `OPTIONS` y permite esos encabezados.
+
 Crear un insumo (solo administrador):
 
 ```bash
@@ -221,20 +234,42 @@ curl -X POST http://127.0.0.1:8000/api/admin/emergencies/1/deliveries \
 
 ### Datos de demostración
 
-Con una base de datos nueva, arranca con la variable activada para cargar
-un juego de datos de ejemplo (3 insumos, 3 emergencias con entregas; el
-primer arranque sin la variable no crea nada y los siguientes la ignoran):
+Con una base de datos nueva, arranca con la variable activada para cargar un
+juego de datos de ejemplo: 5 insumos de bodega y 27 emergencias repartidas por
+los 10 macrosectores oficiales, que cubren los seis tipos de ayuda
+(`alimentos`, `higiene`, `abrigo`, `dinero`, `materiales`, `otro`) y los tres
+estados, con entregas y macrosectores derivados de las coordenadas. El primer
+arranque sin la variable no crea nada y los siguientes la ignoran:
 
 ```bash
 rm -f db.sqlite3* && INNOVA_SEED_DEMO=1 cargo run
 ```
 
-Códigos públicos de la demo (sin login):
+Los datos de la demo incluyen un bloque de 8 casos en Pedro de Valdivia y al
+menos uno por cada macrosector. Códigos públicos de la demo (sin login):
 
 ```bash
-curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-AB12'  # centro, entregada
-curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-CD34'  # amanecer, en proceso
-curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-EF56'  # sin macrosector
+# Casos base
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-AB12'  # abrigo, centro, entregada
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-CD34'  # alimentos, amanecer, en proceso
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-EF56'  # abrigo, sin macrosector
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-GH78'  # higiene, el carmen
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-JK90'  # materiales, poniente
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-MN23'  # dinero, pueblo nuevo (sin stock)
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-DEM0-PQ45'  # otro, botrolhue
+
+# Pedro de Valdivia
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-PDV1-AA11'  # abrigo, entregada
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-PDV1-EE15'  # dinero, en proceso
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-PDV1-FF16'  # abrigo, recibida
+
+# Resto de macrosectores
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-BRZ1-AA21'  # labranza
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-CST1-CC23'  # costanera del cautín
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-NEL1-EE25'  # ñielol
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-AMN1-GG27'  # amanecer
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-CNT1-JJ29'  # centro
+curl 'http://127.0.0.1:8000/api/emergencies/lookup?code=TMO-PNT1-MM31'  # poniente
 ```
 
 ### Errores

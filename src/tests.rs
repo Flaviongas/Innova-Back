@@ -246,9 +246,31 @@ async fn seed_demo_is_gated_and_idempotent() -> cot::Result<()> {
     crate::seed::seed_demo(&db).await?;
     crate::seed::seed_demo(&db).await?;
 
-    assert_eq!(StockItem::objects().all(&db).await?.len(), 3);
-    assert_eq!(Emergency::objects().all(&db).await?.len(), 3);
-    assert_eq!(StockMovement::objects().all(&db).await?.len(), 6);
+    assert_eq!(StockItem::objects().all(&db).await?.len(), 5);
+    assert_eq!(Emergency::objects().all(&db).await?.len(), 27);
+    assert_eq!(StockMovement::objects().all(&db).await?.len(), 22);
+
+    // Every help type is represented by at least one demo emergency.
+    let records = Emergency::objects().all(&db).await?;
+    let help_types: std::collections::HashSet<&str> =
+        records.iter().map(|record| record.help_type.as_str()).collect();
+    for expected in ["alimentos", "higiene", "abrigo", "dinero", "materiales", "otro"] {
+        assert!(
+            help_types.contains(expected),
+            "demo data is missing help type {expected}"
+        );
+    }
+
+    // Every one of the 10 official macrosectors has at least one case.
+    let sectors: std::collections::HashSet<&str> = records
+        .iter()
+        .filter_map(|record| record.macrosector.as_deref())
+        .collect();
+    assert_eq!(sectors.len(), 10, "expected all 10 macrosectors covered");
+    assert!(
+        records.iter().any(|record| record.macrosector.is_none()),
+        "expected at least one off-map case"
+    );
 
     let code = "TMO-DEM0-AB12".to_owned();
     let Some(record) = query!(Emergency, $code == code).get(&db).await? else {
@@ -256,6 +278,14 @@ async fn seed_demo_is_gated_and_idempotent() -> cot::Result<()> {
     };
     assert_eq!(record.macrosector.as_deref(), Some("centro"));
     assert_eq!(record.state(), crate::models::EmergencyState::Entregada);
+
+    // Money records never consume stock.
+    let money_code = "TMO-DEM0-MN23".to_owned();
+    let Some(money) = query!(Emergency, $code == money_code).get(&db).await? else {
+        return Err(test_error("money demo emergency was not created"));
+    };
+    assert_eq!(money.macrosector.as_deref(), Some("pueblo-nuevo"));
+    assert_eq!(money.delivered, "[]");
 
     // SAFETY: restore the environment for other tests.
     unsafe {
@@ -1654,6 +1684,68 @@ async fn emergency_macrosector_flow() -> cot::Result<()> {
     assert_eq!(
         optional_string(&json_body(moved).await?, "macrosector")?,
         Some("labranza".to_owned())
+    );
+
+    Ok(())
+}
+
+#[cot::test]
+async fn cors_allows_localhost_and_rejects_unknown_origins() -> cot::Result<()> {
+    use std::sync::Arc;
+
+    use cot::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN};
+    use cot::router::RouterService;
+    use tower::{Layer, ServiceExt};
+
+    let (database, router) = setup().await?;
+    let db = database.database();
+
+    let origins = vec![
+        "http://localhost:5173"
+            .parse::<HeaderValue>()
+            .map_err(cot::Error::wrap)?,
+    ];
+    let layer = crate::cors::cors_layer_with(origins);
+
+    let service = layer.layer(RouterService::new(Arc::new(router.clone())));
+    let mut preflight = get(&router, &db, "/api/health");
+    preflight
+        .headers_mut()
+        .insert(ORIGIN, HeaderValue::from_static("http://localhost:5173"));
+    preflight.headers_mut().insert(
+        cot::http::header::ACCESS_CONTROL_REQUEST_METHOD,
+        HeaderValue::from_static("POST"),
+    );
+    *preflight.method_mut() = Method::OPTIONS;
+
+    let response = service
+        .oneshot(preflight)
+        .await
+        .map_err(cot::Error::wrap)?;
+    assert_eq!(
+        response
+            .headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|value| value.to_str().ok()),
+        Some("http://localhost:5173")
+    );
+
+    let layer = crate::cors::cors_layer_with(vec![
+        "http://localhost:5173"
+            .parse::<HeaderValue>()
+            .map_err(cot::Error::wrap)?,
+    ]);
+    let service = layer.layer(RouterService::new(Arc::new(router.clone())));
+    let mut evil = get(&router, &db, "/api/health");
+    evil.headers_mut()
+        .insert(ORIGIN, HeaderValue::from_static("https://evil.example"));
+    let response = service.oneshot(evil).await.map_err(cot::Error::wrap)?;
+    assert!(
+        response
+            .headers()
+            .get(ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none(),
+        "unknown origins must not receive an allow-origin header"
     );
 
     Ok(())

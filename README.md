@@ -238,15 +238,26 @@ Con una base de datos nueva, arranca con la variable activada para cargar un
 juego de datos de ejemplo: 5 insumos de bodega y 27 emergencias repartidas por
 los 10 macrosectores oficiales, que cubren los seis tipos de ayuda
 (`alimentos`, `higiene`, `abrigo`, `dinero`, `materiales`, `otro`) y los tres
-estados, con entregas y macrosectores derivados de las coordenadas. El primer
-arranque sin la variable no crea nada y los siguientes la ignoran:
+estados, con entregas de bienes, ayuda monetaria y macrosectores derivados de
+las coordenadas. Los timestamps se reparten en varios meses para que los
+indicadores tengan series y mapa de frecuencia. El primer arranque sin la
+variable no crea nada y los siguientes la ignoran:
 
 ```bash
 rm -f db.sqlite3* && INNOVA_SEED_DEMO=1 cargo run
 ```
 
 Los datos de la demo incluyen un bloque de 8 casos en Pedro de Valdivia y al
-menos uno por cada macrosector. Códigos públicos de la demo (sin login):
+menos uno por cada macrosector. Los tres casos `dinero` tienen ayuda monetaria
+registrada (180.000, 250.000 y 120.000 CLP). Con una sesión de administrador,
+el dashboard agregado se consulta en:
+
+```bash
+curl 'http://127.0.0.1:8000/api/admin/dashboard?months=12' \
+  -H "Authorization: Bearer <token-admin>"
+```
+
+Códigos públicos de la demo (sin login):
 
 ```bash
 # Casos base

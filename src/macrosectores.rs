@@ -150,6 +150,11 @@ pub fn ensure_loaded() -> cot::Result<()> {
     load().map(|_| ())
 }
 
+/// Shared read-only access to the parsed sector catalog.
+pub fn all_sectors() -> cot::Result<Arc<Vec<Macrosector>>> {
+    load()
+}
+
 /// Derive the containing sector id for coordinates, if any.
 ///
 /// Shared by the public lookup and emergency writes so both use the exact

@@ -2,10 +2,12 @@ mod admin;
 mod api;
 mod auth;
 mod cors;
+mod dashboard;
 mod emergencies;
 mod macrosectores;
 mod migrations;
 mod models;
+mod money;
 mod seed;
 mod stock;
 
@@ -148,6 +150,11 @@ impl App for InnovaBackApp {
             Route::with_handler_and_name("/api/admin/users", get(admin::list_users), "admin_users"),
             Route::with_handler_and_name("/api/admin/stats", get(admin::stats), "admin_stats"),
             Route::with_handler_and_name(
+                "/api/admin/dashboard",
+                get(dashboard::dashboard),
+                "admin_dashboard",
+            ),
+            Route::with_handler_and_name(
                 "/api/admin/users/{id}/role",
                 patch(admin::update_role),
                 "admin_update_role",
@@ -196,6 +203,11 @@ impl App for InnovaBackApp {
                 "/api/admin/emergencies/{id}/deliveries",
                 post(emergencies::record_delivery),
                 "admin_record_delivery",
+            ),
+            Route::with_handler_and_name(
+                "/api/admin/emergencies/{id}/money-deliveries",
+                post(money::record_money_delivery),
+                "admin_record_money_delivery",
             ),
             Route::with_handler_and_name(
                 "/api/admin/stock/items",

@@ -12,7 +12,10 @@ use cot::{App as _, Body, Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::migrations;
-use crate::models::{ApiToken, Emergency, ROLE_USER, Role, StockItem, StockMovement, UserProfile};
+use crate::models::{
+    ApiToken, Emergency, MONEY_REASON_ENTREGA, MoneyMovement, REASON_AJUSTE, REASON_ENTREGA,
+    ROLE_USER, Role, StockItem, StockMovement, UserProfile,
+};
 use crate::{AdminSeed, InnovaBackApp, seed_admin};
 
 fn test_error(message: impl Into<String>) -> cot::Error {
@@ -116,6 +119,17 @@ fn array_field<'a>(value: &'a Value, key: &str) -> cot::Result<&'a Vec<Value>> {
         .ok_or_else(|| test_error(format!("missing array field `{key}`")))
 }
 
+fn find_row<'a>(rows: &'a [Value], key: &str, expected: &str) -> Option<&'a Value> {
+    rows.iter()
+        .find(|row| row.get(key).and_then(Value::as_str) == Some(expected))
+}
+
+fn sum_integer_field(rows: &[Value], field: &str) -> i64 {
+    rows.iter()
+        .filter_map(|row| row.get(field).and_then(Value::as_i64))
+        .fold(0, i64::saturating_add)
+}
+
 fn user_id(value: &Value) -> cot::Result<i64> {
     let user = value
         .get("user")
@@ -195,6 +209,34 @@ async fn duplicate_token_hash_is_rejected() -> cot::Result<()> {
 }
 
 #[cot::test]
+async fn money_movement_round_trip() -> cot::Result<()> {
+    let database = test_database(false).await?;
+    let db = database.database();
+
+    let mut movement = MoneyMovement {
+        id: Auto::auto(),
+        emergency_code: "TMO-TEST-0001".to_owned(),
+        amount_clp: 180_000,
+        reason: MONEY_REASON_ENTREGA.to_owned(),
+        note: Some("Prueba".to_owned()),
+        created_by: 1,
+        created_at: chrono::Utc::now().naive_utc(),
+    };
+    movement.save(&db).await?;
+
+    let loaded = MoneyMovement::objects().all(&db).await?;
+    assert_eq!(loaded.len(), 1);
+    let Some(loaded) = loaded.first() else {
+        return Err(test_error("money movement was not persisted"));
+    };
+    assert_eq!(loaded.emergency_code, "TMO-TEST-0001");
+    assert_eq!(loaded.amount_clp, 180_000);
+    assert_eq!(loaded.reason, MONEY_REASON_ENTREGA);
+
+    Ok(())
+}
+
+#[cot::test]
 async fn seed_admin_is_idempotent_and_preserves_role() -> cot::Result<()> {
     let database = test_database(true).await?;
     let db = database.database();
@@ -249,9 +291,32 @@ async fn seed_demo_is_gated_and_idempotent() -> cot::Result<()> {
     assert_eq!(StockItem::objects().all(&db).await?.len(), 5);
     assert_eq!(Emergency::objects().all(&db).await?.len(), 27);
     assert_eq!(StockMovement::objects().all(&db).await?.len(), 22);
+    let money_movements = MoneyMovement::objects().all(&db).await?;
+    assert_eq!(money_movements.len(), 3);
+    assert!(money_movements.iter().any(|movement| {
+        movement.emergency_code == "TMO-DEM0-MN23" && movement.amount_clp == 180_000
+    }));
 
     // Every help type is represented by at least one demo emergency.
     let records = Emergency::objects().all(&db).await?;
+
+    {
+        use chrono::{Datelike, TimeZone};
+        use chrono_tz::America::Santiago;
+
+        let mut months = std::collections::HashSet::new();
+        let mut weekdays = std::collections::HashSet::new();
+        for record in &records {
+            let local = Santiago.from_utc_datetime(&record.created_at);
+            months.insert(local.format("%Y-%m").to_string());
+            weekdays.insert(local.weekday().num_days_from_monday());
+        }
+        assert!(
+            months.len() >= 2,
+            "expected demo requests in at least two months"
+        );
+        assert!(weekdays.len() > 1, "expected demo requests on several weekdays");
+    }
     let help_types: std::collections::HashSet<&str> =
         records.iter().map(|record| record.help_type.as_str()).collect();
     for expected in ["alimentos", "higiene", "abrigo", "dinero", "materiales", "otro"] {
@@ -1747,6 +1812,532 @@ async fn cors_allows_localhost_and_rejects_unknown_origins() -> cot::Result<()> 
             .is_none(),
         "unknown origins must not receive an allow-origin header"
     );
+
+    Ok(())
+}
+
+#[cot::test]
+#[allow(clippy::too_many_lines)]
+async fn money_aid_flow() -> cot::Result<()> {
+    let (database, router) = setup().await?;
+    let db = database.database();
+
+    let registration = json!({
+        "username": "asistente",
+        "display_name": "Asistente Social",
+        "password": "clave-segura-123",
+    });
+    router
+        .handle(json_request(
+            &router,
+            &db,
+            Method::POST,
+            "/api/auth/register",
+            &registration,
+        ))
+        .await?;
+    let user_token = string_field(
+        &login(&router, &db, "asistente", "clave-segura-123").await?,
+        "token",
+    )?
+    .to_owned();
+    let admin_token =
+        string_field(&login(&router, &db, "admin", "admin1234").await?, "token")?.to_owned();
+
+    let create = json!({
+        "category": "incendio",
+        "help_type": "alimentos",
+        "title": "Caso con ayuda mixta",
+        "address": "Prat 123, Temuco",
+        "latitude": -38.7397,
+        "longitude": -72.5901,
+    });
+    let created = router
+        .handle(with_token(
+            json_request(
+                &router,
+                &db,
+                Method::POST,
+                "/api/admin/emergencies",
+                &create,
+            ),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = json_body(created).await?;
+    let record = emergency_id(&created)?;
+    let code = emergency_code(&created)?;
+
+    let money_url = format!("/api/admin/emergencies/{record}/money-deliveries");
+    let recorded = router
+        .handle(with_token(
+            json_request(
+                &router,
+                &db,
+                Method::POST,
+                &money_url,
+                &json!({ "amount_clp": 180_000, "note": "Transferencia BancoEstado" }),
+            ),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(recorded.status(), StatusCode::CREATED);
+    let recorded = json_body(recorded).await?;
+    assert_eq!(string_field(&recorded, "emergency_code")?, code);
+    assert_eq!(integer_field(&recorded, "amount_clp")?, 180_000);
+    assert_eq!(string_field(&recorded, "reason")?, "entrega");
+
+    let stored = MoneyMovement::objects().all(&db).await?;
+    assert_eq!(stored.len(), 1);
+    let Some(stored) = stored.first() else {
+        return Err(test_error("money movement was not stored"));
+    };
+    assert_eq!(stored.emergency_code, code);
+    assert_eq!(stored.amount_clp, 180_000);
+
+    let reloaded = query!(Emergency, $id == record).get(&db).await?;
+    let Some(reloaded) = reloaded else {
+        return Err(test_error("emergency disappeared"));
+    };
+    assert_eq!(reloaded.state(), crate::models::EmergencyState::Recibida);
+    assert!(StockItem::objects().all(&db).await?.is_empty());
+    assert!(StockMovement::objects().all(&db).await?.is_empty());
+
+    for invalid in [
+        json!({ "amount_clp": 0 }),
+        json!({ "amount_clp": -1 }),
+        json!({ "amount_clp": 100.5 }),
+        json!({}),
+    ] {
+        let rejected = router
+            .handle(with_token(
+                json_request(&router, &db, Method::POST, &money_url, &invalid),
+                &admin_token,
+            )?)
+            .await;
+        match rejected {
+            Ok(response) => assert_eq!(response.status(), StatusCode::BAD_REQUEST),
+            Err(error) => assert_eq!(error.status_code(), StatusCode::BAD_REQUEST),
+        }
+    }
+
+    let missing = router
+        .handle(with_token(
+            json_request(
+                &router,
+                &db,
+                Method::POST,
+                "/api/admin/emergencies/999999/money-deliveries",
+                &json!({ "amount_clp": 1_000 }),
+            ),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let forbidden = router
+        .handle(with_token(
+            json_request(
+                &router,
+                &db,
+                Method::POST,
+                &money_url,
+                &json!({ "amount_clp": 1_000 }),
+            ),
+            &user_token,
+        )?)
+        .await?;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let anonymous = router
+        .handle(json_request(
+            &router,
+            &db,
+            Method::POST,
+            &money_url,
+            &json!({ "amount_clp": 1_000 }),
+        ))
+        .await?;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+    Ok(())
+}
+
+async fn insert_emergency(
+    db: &Database,
+    code: &str,
+    category: &str,
+    help_type: &str,
+    macrosector: Option<&str>,
+    state: &str,
+    created_at: chrono::NaiveDateTime,
+) -> cot::Result<()> {
+    let mut record = Emergency {
+        id: Auto::auto(),
+        code: code.to_owned(),
+        category: category.to_owned(),
+        help_type: help_type.to_owned(),
+        title: format!("Caso {code}"),
+        address: "Calle de prueba 123".to_owned(),
+        latitude: 0.0,
+        longitude: 0.0,
+        macrosector: macrosector.map(str::to_owned),
+        delivered: "[]".to_owned(),
+        state: state.to_owned(),
+        created_by: 1,
+        created_at,
+        updated_at: created_at,
+    };
+    record.save(db).await?;
+    Ok(())
+}
+
+async fn insert_stock_movement(
+    db: &Database,
+    emergency_code: Option<&str>,
+    delta: i64,
+    reason: &str,
+    created_at: chrono::NaiveDateTime,
+) -> cot::Result<()> {
+    let mut movement = StockMovement {
+        id: Auto::auto(),
+        item_id: 1,
+        delta,
+        reason: reason.to_owned(),
+        note: None,
+        emergency_code: emergency_code.map(str::to_owned),
+        created_by: 1,
+        created_at,
+    };
+    movement.save(db).await?;
+    Ok(())
+}
+
+async fn insert_money_movement(
+    db: &Database,
+    emergency_code: &str,
+    amount_clp: i64,
+    created_at: chrono::NaiveDateTime,
+) -> cot::Result<()> {
+    let mut movement = MoneyMovement {
+        id: Auto::auto(),
+        emergency_code: emergency_code.to_owned(),
+        amount_clp,
+        reason: MONEY_REASON_ENTREGA.to_owned(),
+        note: None,
+        created_by: 1,
+        created_at,
+    };
+    movement.save(db).await?;
+    Ok(())
+}
+
+#[cot::test]
+#[allow(clippy::too_many_lines)]
+async fn dashboard_reporting_flow() -> cot::Result<()> {
+    let (database, router) = setup().await?;
+    let db = database.database();
+
+    let registration = json!({
+        "username": "reportes",
+        "display_name": "Encargado de Reportes",
+        "password": "clave-segura-123",
+    });
+    router
+        .handle(json_request(
+            &router,
+            &db,
+            Method::POST,
+            "/api/auth/register",
+            &registration,
+        ))
+        .await?;
+    let user_token =
+        string_field(&login(&router, &db, "reportes", "clave-segura-123").await?, "token")?
+            .to_owned();
+    let admin_token =
+        string_field(&login(&router, &db, "admin", "admin1234").await?, "token")?.to_owned();
+
+    let now = chrono::Utc::now().naive_utc();
+    let current = now
+        .checked_sub_signed(chrono::Duration::days(1))
+        .ok_or_else(|| test_error("could not build current date"))?;
+    let previous = now
+        .checked_sub_signed(chrono::Duration::days(40))
+        .ok_or_else(|| test_error("could not build previous date"))?;
+
+    insert_emergency(
+        &db,
+        "TMO-TST1-AAAA",
+        "incendio",
+        "alimentos",
+        Some("centro"),
+        "entregada",
+        current,
+    )
+    .await?;
+    insert_emergency(
+        &db,
+        "TMO-TST1-BBBB",
+        "temporal",
+        "abrigo",
+        Some("centro"),
+        "en_proceso",
+        previous,
+    )
+    .await?;
+    insert_emergency(
+        &db,
+        "TMO-TST1-CCCC",
+        "otro",
+        "dinero",
+        Some("pedro-de-valdivia"),
+        "recibida",
+        current,
+    )
+    .await?;
+    insert_emergency(
+        &db,
+        "TMO-TST1-DDDD",
+        "inundacion",
+        "higiene",
+        None,
+        "recibida",
+        current,
+    )
+    .await?;
+    insert_emergency(
+        &db,
+        "TMO-TST1-EEEE",
+        "terremoto",
+        "materiales",
+        Some("costanera-del-cautin"),
+        "recibida",
+        current,
+    )
+    .await?;
+
+    insert_stock_movement(&db, Some("TMO-TST1-AAAA"), -10, REASON_ENTREGA, current).await?;
+    insert_stock_movement(&db, Some("TMO-TST1-BBBB"), -5, REASON_ENTREGA, current).await?;
+    insert_stock_movement(&db, Some("TMO-TST1-DDDD"), -3, REASON_ENTREGA, current).await?;
+    insert_stock_movement(&db, Some("TMO-TST1-EEEE"), -4, REASON_ENTREGA, current).await?;
+    insert_stock_movement(&db, None, -99, REASON_ENTREGA, current).await?;
+    insert_stock_movement(&db, Some("TMO-TST1-AAAA"), -7, REASON_AJUSTE, current).await?;
+
+    insert_money_movement(&db, "TMO-TST1-AAAA", 50_000, current).await?;
+    insert_money_movement(&db, "TMO-TST1-CCCC", 180_000, current).await?;
+    insert_money_movement(&db, "TMO-TST1-DDDD", 20_000, current).await?;
+    insert_money_movement(&db, "TMO-NONE-0000", 999_999, current).await?;
+
+    let response = router
+        .handle(with_token(
+            get(&router, &db, "/api/admin/dashboard?months=3"),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await?;
+
+    let meta = body
+        .get("meta")
+        .ok_or_else(|| test_error("missing meta"))?;
+    assert_eq!(string_field(meta, "timezone")?, "America/Santiago");
+    assert_eq!(integer_field(meta, "months")?, 3);
+    assert_eq!(string_field(meta, "ranking_scope")?, "city");
+
+    let totals = body
+        .get("totals")
+        .ok_or_else(|| test_error("missing totals"))?;
+    assert_eq!(integer_field(totals, "requests")?, 5);
+    assert_eq!(integer_field(totals, "delivered")?, 1);
+    assert_eq!(integer_field(totals, "product_units")?, 22);
+    assert_eq!(integer_field(totals, "product_deliveries")?, 4);
+    assert_eq!(integer_field(totals, "money_deliveries")?, 3);
+    assert_eq!(integer_field(totals, "delivered_units")?, 25);
+    assert_eq!(integer_field(totals, "amount_clp")?, 250_000);
+
+    let by_need = array_field(&body, "by_need")?;
+    assert_eq!(sum_integer_field(by_need, "count"), 5);
+    let alimentos = find_row(by_need, "help_type", "alimentos")
+        .ok_or_else(|| test_error("missing alimentos need"))?;
+    assert_eq!(integer_field(alimentos, "count")?, 1);
+
+    let by_category = array_field(&body, "by_category")?;
+    assert_eq!(sum_integer_field(by_category, "count"), 5);
+
+    let status = array_field(&body, "status")?;
+    assert_eq!(sum_integer_field(status, "count"), 5);
+    let delivered = find_row(status, "state", "entregada")
+        .ok_or_else(|| test_error("missing delivered state"))?;
+    assert_eq!(integer_field(delivered, "count")?, 1);
+
+    let monthly = array_field(&body, "monthly")?;
+    assert_eq!(monthly.len(), 3);
+    assert_eq!(sum_integer_field(monthly, "requests"), 5);
+    let months_with_data = monthly
+        .iter()
+        .filter(|row| row.get("requests").and_then(Value::as_i64).unwrap_or(0) > 0)
+        .count();
+    assert!(months_with_data >= 2, "expected at least two months with data");
+
+    let heatmap = body
+        .get("heatmap")
+        .ok_or_else(|| test_error("missing heatmap"))?;
+    let hours = array_field(heatmap, "hours")?;
+    assert_eq!(hours.len(), 24);
+    let heat_rows = array_field(heatmap, "rows")?;
+    assert_eq!(heat_rows.len(), 7);
+    let mut heat_total = 0_i64;
+    for row in heat_rows {
+        let cells = array_field(row, "cells")?;
+        heat_total = heat_total.saturating_add(sum_integer_field(cells, "count"));
+    }
+    assert_eq!(heat_total, 5);
+
+    let coverage = body
+        .get("coverage")
+        .ok_or_else(|| test_error("missing coverage"))?;
+    assert_eq!(integer_field(coverage, "located")?, 4);
+    assert_eq!(integer_field(coverage, "unlocated")?, 1);
+
+    let by_delivery_need = array_field(&body, "by_delivery_need")?;
+    assert_eq!(sum_integer_field(by_delivery_need, "product_units"), 22);
+    assert_eq!(sum_integer_field(by_delivery_need, "money_deliveries"), 3);
+    assert_eq!(sum_integer_field(by_delivery_need, "amount_clp"), 250_000);
+    let food_delivery = find_row(by_delivery_need, "help_type", "alimentos")
+        .ok_or_else(|| test_error("missing alimentos delivery"))?;
+    assert_eq!(integer_field(food_delivery, "product_units")?, 10);
+    assert_eq!(integer_field(food_delivery, "product_deliveries")?, 1);
+    assert_eq!(integer_field(food_delivery, "money_deliveries")?, 1);
+    assert_eq!(integer_field(food_delivery, "delivered_units")?, 11);
+    assert_eq!(integer_field(food_delivery, "amount_clp")?, 50_000);
+    let money_delivery = find_row(by_delivery_need, "help_type", "dinero")
+        .ok_or_else(|| test_error("missing money delivery"))?;
+    assert_eq!(integer_field(money_delivery, "product_units")?, 0);
+    assert_eq!(integer_field(money_delivery, "money_deliveries")?, 1);
+    assert_eq!(integer_field(money_delivery, "delivered_units")?, 1);
+    assert_eq!(integer_field(money_delivery, "amount_clp")?, 180_000);
+
+    let by_sector = array_field(&body, "by_sector")?;
+    assert_eq!(by_sector.len(), 11);
+    let centro = find_row(by_sector, "macrosector", "centro")
+        .ok_or_else(|| test_error("missing centro sector"))?;
+    assert_eq!(integer_field(centro, "count")?, 2);
+    assert_eq!(integer_field(centro, "product_units")?, 15);
+    assert_eq!(integer_field(centro, "product_deliveries")?, 2);
+    assert_eq!(integer_field(centro, "money_deliveries")?, 1);
+    assert_eq!(integer_field(centro, "delivered_units")?, 16);
+    assert_eq!(integer_field(centro, "amount_clp")?, 50_000);
+    let pedro = find_row(by_sector, "macrosector", "pedro-de-valdivia")
+        .ok_or_else(|| test_error("missing pedro sector"))?;
+    assert_eq!(integer_field(pedro, "count")?, 1);
+    assert_eq!(integer_field(pedro, "amount_clp")?, 180_000);
+    let sin_sector = find_row(by_sector, "name", "Sin sector")
+        .ok_or_else(|| test_error("missing sin sector"))?;
+    assert_eq!(integer_field(sin_sector, "count")?, 1);
+    assert_eq!(integer_field(sin_sector, "product_units")?, 3);
+    assert_eq!(integer_field(sin_sector, "money_deliveries")?, 1);
+    assert_eq!(integer_field(sin_sector, "delivered_units")?, 4);
+    assert_eq!(integer_field(sin_sector, "amount_clp")?, 20_000);
+    let costanera = find_row(by_sector, "macrosector", "costanera-del-cautin")
+        .ok_or_else(|| test_error("missing costanera sector"))?;
+    assert_eq!(integer_field(costanera, "count")?, 1);
+    assert_eq!(integer_field(costanera, "product_units")?, 4);
+    assert_eq!(integer_field(costanera, "delivered_units")?, 4);
+    assert_eq!(
+        by_sector
+            .last()
+            .and_then(|row| row.get("name"))
+            .and_then(Value::as_str),
+        Some("Sin sector")
+    );
+
+    let scoped = router
+        .handle(with_token(
+            get(&router, &db, "/api/admin/dashboard?months=3&sector=centro"),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(scoped.status(), StatusCode::OK);
+    let scoped = json_body(scoped).await?;
+    let scoped_totals = scoped
+        .get("totals")
+        .ok_or_else(|| test_error("missing scoped totals"))?;
+    assert_eq!(integer_field(scoped_totals, "requests")?, 2);
+    assert_eq!(integer_field(scoped_totals, "delivered")?, 1);
+    assert_eq!(integer_field(scoped_totals, "product_units")?, 15);
+    assert_eq!(integer_field(scoped_totals, "money_deliveries")?, 1);
+    assert_eq!(integer_field(scoped_totals, "delivered_units")?, 16);
+    assert_eq!(integer_field(scoped_totals, "amount_clp")?, 50_000);
+    let scoped_sector = array_field(&scoped, "by_sector")?;
+    assert_eq!(scoped_sector.len(), 11);
+    let scoped_pedro = find_row(scoped_sector, "macrosector", "pedro-de-valdivia")
+        .ok_or_else(|| test_error("missing citywide pedro row"))?;
+    assert_eq!(integer_field(scoped_pedro, "count")?, 1);
+
+    let alias = router
+        .handle(with_token(
+            get(&router, &db, "/api/admin/dashboard?months=3&sector=costanera"),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(alias.status(), StatusCode::OK);
+    let alias = json_body(alias).await?;
+    let alias_meta = alias
+        .get("meta")
+        .ok_or_else(|| test_error("missing alias meta"))?;
+    assert_eq!(
+        string_field(alias_meta, "sector")?,
+        "costanera-del-cautin"
+    );
+    let alias_totals = alias
+        .get("totals")
+        .ok_or_else(|| test_error("missing alias totals"))?;
+    assert_eq!(integer_field(alias_totals, "requests")?, 1);
+    assert_eq!(integer_field(alias_totals, "product_units")?, 4);
+    assert_eq!(integer_field(alias_totals, "delivered_units")?, 4);
+
+    let empty = router
+        .handle(with_token(
+            get(&router, &db, "/api/admin/dashboard?months=3&sector=el-carmen"),
+            &admin_token,
+        )?)
+        .await?;
+    assert_eq!(empty.status(), StatusCode::OK);
+    let empty = json_body(empty).await?;
+    let empty_totals = empty
+        .get("totals")
+        .ok_or_else(|| test_error("missing empty totals"))?;
+    assert_eq!(integer_field(empty_totals, "requests")?, 0);
+    assert_eq!(array_field(&empty, "by_sector")?.len(), 11);
+    assert!(array_field(&empty, "by_need")?.is_empty());
+    assert!(array_field(&empty, "by_delivery_need")?.is_empty());
+
+    for url in [
+        "/api/admin/dashboard?months=0",
+        "/api/admin/dashboard?months=13",
+        "/api/admin/dashboard?months=abc",
+        "/api/admin/dashboard?sector=rural",
+    ] {
+        let rejected = router
+            .handle(with_token(get(&router, &db, url), &admin_token)?)
+            .await?;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let forbidden = router
+        .handle(with_token(
+            get(&router, &db, "/api/admin/dashboard"),
+            &user_token,
+        )?)
+        .await?;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let anonymous = router
+        .handle(get(&router, &db, "/api/admin/dashboard"))
+        .await?;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
     Ok(())
 }

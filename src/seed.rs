@@ -10,8 +10,8 @@ use cot::db::{Auto, Database, Model, Transaction, query};
 
 use crate::models::{
     DeliveredLine, Emergency, EmergencyState, HELP_ABRIGO, HELP_ALIMENTOS, HELP_DINERO,
-    HELP_HIGIENE, HELP_MATERIALES, HELP_OTRO, REASON_COMPRA, REASON_ENTREGA, ROLE_ADMIN, StockItem,
-    StockMovement, UserProfile,
+    HELP_HIGIENE, HELP_MATERIALES, HELP_OTRO, MONEY_REASON_ENTREGA, MoneyMovement, REASON_COMPRA,
+    REASON_ENTREGA, ROLE_ADMIN, StockItem, StockMovement, UserProfile,
 };
 
 /// Marker that proves a previous seed run completed.
@@ -85,6 +85,10 @@ struct DemoEmergency {
     latitude: f64,
     longitude: f64,
     state: &'static str,
+    /// Days before the seed run; spreads requests and deliveries over months.
+    days_ago: i64,
+    /// Cash delivered with this record; zero for non-cash records.
+    money_clp: i64,
     deliveries: &'static [DemoDelivery],
 }
 
@@ -98,6 +102,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7397,
         longitude: -72.5901,
         state: "entregada",
+        days_ago: 0,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 0,
             quantity: 4,
@@ -112,6 +118,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7523,
         longitude: -72.6279,
         state: "en_proceso",
+        days_ago: 5,
+        money_clp: 0,
         deliveries: &[
             DemoDelivery {
                 item_index: 1,
@@ -132,6 +140,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.70,
         longitude: -73.30,
         state: "recibida",
+        days_ago: 12,
+        money_clp: 0,
         deliveries: &[],
     },
     DemoEmergency {
@@ -143,6 +153,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7194,
         longitude: -72.6538,
         state: "en_proceso",
+        days_ago: 20,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 3,
             quantity: 6,
@@ -157,6 +169,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7391,
         longitude: -72.6299,
         state: "en_proceso",
+        days_ago: 28,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 4,
             quantity: 2,
@@ -171,6 +185,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7164,
         longitude: -72.5611,
         state: "en_proceso",
+        days_ago: 35,
+        money_clp: 180_000,
         deliveries: &[],
     },
     DemoEmergency {
@@ -182,6 +198,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7561,
         longitude: -72.7023,
         state: "recibida",
+        days_ago: 42,
+        money_clp: 0,
         deliveries: &[],
     },
     // Several cases in the same sector: Pedro de Valdivia.
@@ -194,6 +212,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7179,
         longitude: -72.6310,
         state: "entregada",
+        days_ago: 50,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 0,
             quantity: 6,
@@ -208,6 +228,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.6982,
         longitude: -72.6388,
         state: "en_proceso",
+        days_ago: 57,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 3,
             quantity: 8,
@@ -222,6 +244,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7166,
         longitude: -72.6281,
         state: "en_proceso",
+        days_ago: 65,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 4,
             quantity: 4,
@@ -236,6 +260,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7316,
         longitude: -72.6000,
         state: "entregada",
+        days_ago: 72,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 1,
             quantity: 20,
@@ -250,6 +276,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7212,
         longitude: -72.6083,
         state: "en_proceso",
+        days_ago: 80,
+        money_clp: 250_000,
         deliveries: &[],
     },
     DemoEmergency {
@@ -261,6 +289,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.6986,
         longitude: -72.6470,
         state: "recibida",
+        days_ago: 88,
+        money_clp: 0,
         deliveries: &[],
     },
     DemoEmergency {
@@ -272,6 +302,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7176,
         longitude: -72.6237,
         state: "recibida",
+        days_ago: 95,
+        money_clp: 0,
         deliveries: &[],
     },
     DemoEmergency {
@@ -283,6 +315,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7153,
         longitude: -72.6208,
         state: "entregada",
+        days_ago: 103,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 3,
             quantity: 6,
@@ -298,6 +332,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7643,
         longitude: -72.8048,
         state: "entregada",
+        days_ago: 110,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 0,
             quantity: 5,
@@ -312,6 +348,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7634,
         longitude: -72.8121,
         state: "recibida",
+        days_ago: 118,
+        money_clp: 0,
         deliveries: &[],
     },
     // Costanera del Cautín
@@ -324,6 +362,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7226,
         longitude: -72.5491,
         state: "en_proceso",
+        days_ago: 125,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 3,
             quantity: 10,
@@ -338,6 +378,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7276,
         longitude: -72.5658,
         state: "recibida",
+        days_ago: 132,
+        money_clp: 0,
         deliveries: &[],
     },
     // Ñielol
@@ -350,6 +392,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7075,
         longitude: -72.6035,
         state: "en_proceso",
+        days_ago: 140,
+        money_clp: 120_000,
         deliveries: &[],
     },
     DemoEmergency {
@@ -361,6 +405,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7159,
         longitude: -72.6035,
         state: "en_proceso",
+        days_ago: 147,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 2,
             quantity: 1,
@@ -376,6 +422,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7558,
         longitude: -72.6394,
         state: "entregada",
+        days_ago: 155,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 1,
             quantity: 15,
@@ -390,6 +438,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7537,
         longitude: -72.6128,
         state: "recibida",
+        days_ago: 162,
+        money_clp: 0,
         deliveries: &[],
     },
     // Centro
@@ -402,6 +452,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7359,
         longitude: -72.6008,
         state: "entregada",
+        days_ago: 170,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 0,
             quantity: 4,
@@ -416,6 +468,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7376,
         longitude: -72.5819,
         state: "en_proceso",
+        days_ago: 177,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 4,
             quantity: 6,
@@ -431,6 +485,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7355,
         longitude: -72.6207,
         state: "en_proceso",
+        days_ago: 185,
+        money_clp: 0,
         deliveries: &[DemoDelivery {
             item_index: 1,
             quantity: 12,
@@ -445,6 +501,8 @@ const DEMO_EMERGENCIES: [DemoEmergency; 27] = [
         latitude: -38.7536,
         longitude: -72.6583,
         state: "recibida",
+        days_ago: 192,
+        money_clp: 0,
         deliveries: &[],
     },
 ];
@@ -490,7 +548,7 @@ async fn seed_stock(
 async fn seed_deliveries(
     transaction: &mut Transaction<'_>,
     author: i64,
-    now: chrono::NaiveDateTime,
+    delivered_at: chrono::NaiveDateTime,
     item_ids: &[(i64, String)],
     emergency: &DemoEmergency,
 ) -> cot::Result<Vec<DeliveredLine>> {
@@ -512,7 +570,7 @@ async fn seed_deliveries(
             return Err(internal_error("demo seed overdraws stock"));
         };
         item.quantity = next;
-        item.updated_at = now;
+        item.updated_at = delivered_at;
         item.save(&mut *transaction).await?;
 
         let mut movement = StockMovement {
@@ -523,7 +581,7 @@ async fn seed_deliveries(
             note: None,
             emergency_code: Some(emergency.code.to_owned()),
             created_by: author,
-            created_at: now,
+            created_at: delivered_at,
         };
         movement.save(&mut *transaction).await?;
 
@@ -556,13 +614,41 @@ pub async fn seed_demo(db: &Database) -> cot::Result<()> {
 
     let mut transaction = db.begin().await?;
     let now = Utc::now().naive_utc();
+    let opening_at = now
+        .checked_sub_signed(chrono::Duration::days(220))
+        .unwrap_or(now);
 
-    let item_ids = seed_stock(&mut transaction, author, now).await?;
+    let item_ids = seed_stock(&mut transaction, author, opening_at).await?;
 
     for emergency in &DEMO_EMERGENCIES {
         let macrosector =
             crate::macrosectores::locate_id(emergency.longitude, emergency.latitude)?;
-        let delivered = seed_deliveries(&mut transaction, author, now, &item_ids, emergency).await?;
+        let created_at = now
+            .checked_sub_signed(chrono::Duration::days(emergency.days_ago))
+            .unwrap_or(now);
+        let delivered_at = if emergency.days_ago > 0 {
+            created_at
+                .checked_add_signed(chrono::Duration::days(1))
+                .unwrap_or(created_at)
+        } else {
+            created_at
+        };
+
+        let delivered =
+            seed_deliveries(&mut transaction, author, delivered_at, &item_ids, emergency).await?;
+
+        if emergency.money_clp > 0 {
+            let mut movement = MoneyMovement {
+                id: Auto::auto(),
+                emergency_code: emergency.code.to_owned(),
+                amount_clp: emergency.money_clp,
+                reason: MONEY_REASON_ENTREGA.to_owned(),
+                note: Some("Ayuda monetaria (demo)".to_owned()),
+                created_by: author,
+                created_at: delivered_at,
+            };
+            movement.save(&mut transaction).await?;
+        }
 
         let state = EmergencyState::parse(emergency.state)
             .ok_or_else(|| internal_error("demo seed has an invalid state"))?;
@@ -580,8 +666,8 @@ pub async fn seed_demo(db: &Database) -> cot::Result<()> {
                 .map_err(|error| internal_error(&error.to_string()))?,
             state: state.as_str().to_owned(),
             created_by: author,
-            created_at: now,
-            updated_at: now,
+            created_at,
+            updated_at: delivered_at,
         };
         record.save(&mut transaction).await?;
     }

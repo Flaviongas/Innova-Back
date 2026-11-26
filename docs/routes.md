@@ -39,6 +39,7 @@ change roles.
 | GET | `/api/me` | Bearer | Current account |
 | GET | `/api/admin/users` | Admin | List accounts |
 | GET | `/api/admin/stats` | Admin | Account counters |
+| GET | `/api/admin/dashboard?months=..&sector=..` | Admin | Aggregate indicators |
 | PATCH | `/api/admin/users/{id}/role` | Admin | Change an account role |
 | PATCH | `/api/admin/users/{id}/status` | Admin | Activate or deactivate an account |
 | POST | `/api/admin/emergencies` | Admin | Create an emergency record |
@@ -46,6 +47,7 @@ change roles.
 | PATCH | `/api/admin/emergencies/{id}` | Admin | Edit emergency fields |
 | PATCH | `/api/admin/emergencies/{id}/state` | Admin | Move emergency state |
 | POST | `/api/admin/emergencies/{id}/deliveries` | Admin | Record delivered goods |
+| POST | `/api/admin/emergencies/{id}/money-deliveries` | Admin | Record cash aid |
 | POST | `/api/admin/stock/items` | Admin | Create a stock item |
 | GET | `/api/admin/stock/items` | Admin | List stock items |
 | PATCH | `/api/admin/stock/items/{id}` | Admin | Edit or retire a stock item |
@@ -439,6 +441,89 @@ to the emergency's delivered lines.
 Responses: `200` updated emergency including `delivered`, `400` invalid
 lines or short stock with nothing recorded, `401` anonymous, `403`
 non-admin, `404` unknown emergency.
+
+### `POST /api/admin/emergencies/{id}/money-deliveries`
+
+Administrator only. Records cash aid against an existing emergency. The
+emergency state and stock are never touched. Request:
+
+```json
+{ "amount_clp": 180000, "note": "Transferencia BancoEstado" }
+```
+
+`amount_clp` must be a positive integer number of Chilean pesos; `note` is
+optional. The write appends one `entrega` row to the cash ledger. Cash may
+be recorded on any help type, so a single emergency can receive both goods
+and money.
+
+Responses: `201` cash movement, `400` invalid amount, `401` anonymous,
+`403` non-admin, `404` unknown emergency.
+
+### `GET /api/admin/dashboard?months=..&sector=..`
+
+Administrator only. Returns one aggregate payload for the indicators screen.
+`months` is 1–12 and defaults to 12; the window covers the last N calendar
+months including the current month in `America/Santiago`. `sector` is
+optional: omit it for the whole city, or pass a sector id. `costanera` is
+accepted as an alias for `costanera-del-cautin`.
+
+Requests are counted by `created_at`; deliveries are counted by their ledger
+timestamp. The same window applies to both. `by_sector` is always citywide,
+even when `sector` is set; every other section is scoped to the selected
+sector. Months and heatmap cells are dense, so empty buckets are returned as
+zero.
+
+```json
+{
+  "meta": {
+    "generated_at": "2026-11-26T14:03:00Z",
+    "timezone": "America/Santiago",
+    "months": 12,
+    "period": { "from": "2025-12-01", "to": "2026-11-26" },
+    "sector": null,
+    "sector_label": "Ciudad",
+    "ranking_scope": "city"
+  },
+  "totals": {
+    "requests": 27,
+    "delivered": 7,
+    "product_units": 120,
+    "product_deliveries": 17,
+    "money_deliveries": 3,
+    "delivered_units": 123,
+    "amount_clp": 550000
+  },
+  "by_need": [{ "help_type": "abrigo", "count": 7 }],
+  "by_category": [{ "category": "incendio", "count": 7 }],
+  "by_delivery_need": [
+    { "help_type": "abrigo", "product_units": 20, "product_deliveries": 5, "money_deliveries": 0, "delivered_units": 20, "amount_clp": 0 }
+  ],
+  "by_sector": [
+    { "macrosector": "pedro-de-valdivia", "name": "PEDRO DE VALDIVIA", "count": 8, "product_units": 44, "product_deliveries": 5, "money_deliveries": 1, "delivered_units": 45, "amount_clp": 250000 },
+    { "macrosector": null, "name": "Sin sector", "count": 1, "product_units": 0, "product_deliveries": 0, "money_deliveries": 0, "delivered_units": 0, "amount_clp": 0 }
+  ],
+  "status": [
+    { "state": "recibida", "count": 8 },
+    { "state": "en_proceso", "count": 12 },
+    { "state": "entregada", "count": 7 }
+  ],
+  "monthly": [{ "month": "2026-11", "requests": 27 }],
+  "heatmap": {
+    "hours": [0, 1, 2],
+    "rows": [{ "weekday": 0, "cells": [{ "hour": 0, "count": 0 }] }]
+  },
+  "coverage": { "located": 26, "unlocated": 1 }
+}
+```
+
+`amount_clp` is cash delivered only; product valuation is out of scope.
+Delivered units are product quantities plus one per cash delivery. Only
+`entrega` movements linked to an emergency are counted. The heatmap covers
+all 24 hours, Monday-first. Zero-count help types are omitted from `by_need`
+and `by_delivery_need`; sector, month and heatmap buckets remain dense.
+
+Responses: `200` dashboard payload, `400` invalid `months` or sector, `401`
+anonymous, `403` non-admin.
 
 ## Macrosectores
 

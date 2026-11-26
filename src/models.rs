@@ -364,6 +364,62 @@ pub struct StockMovement {
     pub created_at: NaiveDateTime,
 }
 
+/// Stored values for [`MoneyMovement::reason`].
+pub const MONEY_REASON_ENTREGA: &str = "entrega";
+pub const MONEY_REASON_AJUSTE: &str = "ajuste";
+pub const MONEY_REASON_REGULARIZACION: &str = "regularizacion";
+
+/// Type-safe view over [`MoneyMovement::reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoneyReason {
+    Entrega,
+    Ajuste,
+    Regularizacion,
+}
+
+impl MoneyReason {
+    #[cfg_attr(not(debug_assertions), no_panic::no_panic)]
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            MONEY_REASON_ENTREGA => Some(Self::Entrega),
+            MONEY_REASON_AJUSTE => Some(Self::Ajuste),
+            MONEY_REASON_REGULARIZACION => Some(Self::Regularizacion),
+            _ => None,
+        }
+    }
+
+    // `no_panic` rejects const functions, so this cannot be `const`.
+    #[allow(clippy::missing_const_for_fn)]
+    #[cfg_attr(not(debug_assertions), no_panic::no_panic)]
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Entrega => MONEY_REASON_ENTREGA,
+            Self::Ajuste => MONEY_REASON_AJUSTE,
+            Self::Regularizacion => MONEY_REASON_REGULARIZACION,
+        }
+    }
+}
+
+/// One cash-aid delivery. Insert-only: corrections use new rows.
+#[derive(Debug, Clone)]
+#[model]
+pub struct MoneyMovement {
+    #[model(primary_key)]
+    pub id: Auto<i64>,
+    /// The public emergency code the cash aid belongs to.
+    pub emergency_code: String,
+    /// Positive for delivered cash; the v1 API only writes positive rows.
+    pub amount_clp: i64,
+    /// One of the `MONEY_REASON_*` constants.
+    pub reason: String,
+    pub note: Option<String>,
+    /// The [`DatabaseUser`](cot::auth::db::DatabaseUser) id that recorded it.
+    pub created_by: i64,
+    pub created_at: NaiveDateTime,
+}
+
 /// One handed-over line stored on the emergency record.
 ///
 /// Embedded as JSON in [`Emergency::delivered`]; the per-line `entrega`
@@ -380,4 +436,24 @@ pub struct DeliveredLine {
 pub struct DeliveredLineView {
     pub item: String,
     pub quantity: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MONEY_REASON_AJUSTE, MONEY_REASON_ENTREGA, MONEY_REASON_REGULARIZACION, MoneyReason,
+    };
+
+    #[test]
+    fn money_reason_round_trips() {
+        for (value, expected) in [
+            (MONEY_REASON_ENTREGA, MoneyReason::Entrega),
+            (MONEY_REASON_AJUSTE, MoneyReason::Ajuste),
+            (MONEY_REASON_REGULARIZACION, MoneyReason::Regularizacion),
+        ] {
+            assert_eq!(MoneyReason::parse(value), Some(expected));
+            assert_eq!(expected.as_str(), value);
+        }
+        assert_eq!(MoneyReason::parse("otro"), None);
+    }
 }

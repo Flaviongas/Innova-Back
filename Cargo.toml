@@ -9,6 +9,7 @@ publish = false
 async-trait = "0.1"
 blake3 = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 cot = { version = "0.8", default-features = false, features = ["sqlite", "json", "test"] }
 # cot 0.8.0 expects the `email_address` 0.2.9 API; 0.2.10 changed `email()`.
 email_address = "=0.2.9"

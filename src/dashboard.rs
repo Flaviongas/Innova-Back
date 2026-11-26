@@ -62,6 +62,7 @@ pub struct DashboardResponse {
     pub by_sector: Vec<SectorRow>,
     pub status: Vec<StatusRow>,
     pub monthly: Vec<MonthRow>,
+    pub daily: Vec<DailyRow>,
     pub heatmap: Heatmap,
     pub coverage: Coverage,
 }
@@ -138,6 +139,12 @@ pub struct StatusRow {
 pub struct MonthRow {
     pub month: String,
     pub requests: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DailyRow {
+    pub date: String,
+    pub count: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -331,6 +338,7 @@ async fn aggregate(
     let mut category_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut state_counts: HashMap<&'static str, usize> = HashMap::new();
     let mut month_counts: HashMap<String, usize> = HashMap::new();
+    let mut daily_counts: HashMap<String, usize> = HashMap::new();
     let mut heat_counts: HashMap<(u32, u32), usize> = HashMap::new();
     let mut delivered = 0_usize;
     let mut located = 0_usize;
@@ -361,6 +369,10 @@ async fn aggregate(
         let month_key = local.format("%Y-%m").to_string();
         let month_entry = month_counts.entry(month_key).or_insert(0);
         *month_entry = month_entry.saturating_add(1);
+
+        let day_key = local.date_naive().format("%Y-%m-%d").to_string();
+        let day_entry = daily_counts.entry(day_key).or_insert(0);
+        *day_entry = day_entry.saturating_add(1);
 
         let heat_key = (local.weekday().num_days_from_monday(), local.hour());
         let heat_entry = heat_counts.entry(heat_key).or_insert(0);
@@ -476,6 +488,12 @@ async fn aggregate(
             requests: month_counts.get(month).copied().unwrap_or(0),
         })
         .collect();
+
+    let mut daily: Vec<DailyRow> = daily_counts
+        .into_iter()
+        .map(|(date, count)| DailyRow { date, count })
+        .collect();
+    daily.sort_by(|left, right| left.date.cmp(&right.date));
 
     let hours: Vec<u32> = (0_u32..24).collect();
     let heatmap_rows: Vec<HeatRow> = (0_u32..7)
@@ -621,6 +639,7 @@ async fn aggregate(
         by_sector,
         status,
         monthly,
+        daily,
         heatmap: Heatmap {
             hours,
             rows: heatmap_rows,

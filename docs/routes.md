@@ -508,6 +508,7 @@ zero.
     { "state": "entregada", "count": 7 }
   ],
   "monthly": [{ "month": "2026-11", "requests": 27 }],
+  "daily": [{ "date": "2026-11-26", "count": 3 }],
   "heatmap": {
     "hours": [0, 1, 2],
     "rows": [{ "weekday": 0, "cells": [{ "hour": 0, "count": 0 }] }]
@@ -518,8 +519,10 @@ zero.
 
 `amount_clp` is cash delivered only; product valuation is out of scope.
 Delivered units are product quantities plus one per cash delivery. Only
-`entrega` movements linked to an emergency are counted. The heatmap covers
-all 24 hours, Monday-first. Zero-count help types are omitted from `by_need`
+`entrega` movements linked to an emergency are counted. `daily` is sparse —
+only days with requests — sorted ascending by local `America/Santiago` date;
+missing dates are zero. The calendar consumes `daily` while the heatmap stays
+as the DOCX fallback. The heatmap covers all 24 hours, Monday-first. Zero-count help types are omitted from `by_need`
 and `by_delivery_need`; sector, month and heatmap buckets remain dense.
 
 Responses: `200` dashboard payload, `400` invalid `months` or sector, `401`
